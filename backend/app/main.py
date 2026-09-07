@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.logging import logger
 from app.adapters.registry import MarketAdapterRegistry
+from app.engines.market_data.providers.registry import MarketDataProviderRegistry
 from app.api.v1.router import api_router
 
 
@@ -13,9 +14,10 @@ from app.api.v1.router import api_router
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown lifecycle manager."""
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION} [{settings.ENVIRONMENT}]")
-    # Initialize market adapter registry
+    # Initialize registries
     MarketAdapterRegistry.initialize()
-    logger.info("MarketAdapterRegistry initialized with [INDIA, US, CRYPTO] adapters.")
+    MarketDataProviderRegistry.initialize()
+    logger.info("MarketAdapterRegistry & MarketDataProviderRegistry initialized successfully.")
     yield
     logger.info(f"Shutting down {settings.APP_NAME}...")
 
