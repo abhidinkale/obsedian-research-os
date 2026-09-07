@@ -1,8 +1,14 @@
-"""
-3. Fundamental Research Agent
-Analyzes financial statements, valuation multiples, margin trends, and moat sustainability.
-"""
-from typing import Protocol, Dict, Any
+from app.engines.research.evidence_service import ResearchEvidenceService, evidence_service
+from app.engines.research.quant_bridge import (
+    quant_signal_to_evidence,
+    signal_batch_to_evidence_list,
+    map_signal_direction_to_polarity,
+)
 
-class FundamentalResearchAgentProtocol(Protocol):
-    async def analyze_fundamentals(self, symbol: str) -> Dict[str, Any]: ...
+__all__ = [
+    "ResearchEvidenceService",
+    "evidence_service",
+    "quant_signal_to_evidence",
+    "signal_batch_to_evidence_list",
+    "map_signal_direction_to_polarity",
+]
