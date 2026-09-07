@@ -6,7 +6,7 @@ from typing import Optional, Dict, Any, List
 from sqlalchemy import String, Numeric, Boolean, DateTime, ForeignKey, JSON, UniqueConstraint, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.models.base import Base, UUIDPrimaryKeyMixin, TimestampMixin
+from app.models.base import Base, UUIDPrimaryKeyMixin, TimestampMixin, UTCDateTime
 
 
 class MarketInstrument(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -54,7 +54,7 @@ class MarketBar(Base, UUIDPrimaryKeyMixin):
         nullable=False,
     )
     timeframe: Mapped[str] = mapped_column(String(10), nullable=False, index=True)  # 1m, 5m, 1h, 1d
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    timestamp: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
 
     open: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     high: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
@@ -65,7 +65,7 @@ class MarketBar(Base, UUIDPrimaryKeyMixin):
     # Provenance tracking
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     source: Mapped[str] = mapped_column(String(50), nullable=False)
-    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    retrieved_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
     instrument: Mapped[MarketInstrument] = relationship("MarketInstrument", back_populates="bars")
 
@@ -88,11 +88,11 @@ class MarketQuoteLatest(Base, UUIDPrimaryKeyMixin):
     volume_24h: Mapped[Optional[Decimal]] = mapped_column(Numeric(24, 8), nullable=True)
     high_24h: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
     low_24h: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    timestamp: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
     # Provenance
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     source: Mapped[str] = mapped_column(String(50), nullable=False)
-    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    retrieved_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
     instrument: Mapped[MarketInstrument] = relationship("MarketInstrument", back_populates="latest_quote")

@@ -322,6 +322,20 @@ async def test_database_persistence_error_not_swallowed():
     await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_quote_and_instrument_persistence_error_not_swallowed():
+    """Verifies that database failures during get_instrument or get_latest_quote raise explicit errors."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async_session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    # No tables created, so queries will fail
+    market_engine = MarketDataEngine()
+
+    async with async_session() as session:
+        with pytest.raises(MarketDataPersistenceError):
+            await market_engine.get_instrument("BTC/USDT", MarketType.CRYPTO, db=session)
+
+
+
 # ------------------------------------------------------------------------------
 # 5. Full End-to-End Test: Provider -> Engine -> Models -> DB -> Retrieval
 # ------------------------------------------------------------------------------
@@ -443,25 +457,108 @@ async def test_full_end_to_end_pipeline():
 
 @pytest.mark.asyncio
 async def test_live_binance_probe():
-    """Connects directly to live Binance public API when network is present."""
-    provider = BinanceCryptoMarketDataProvider(timeout=5.0)
-    inst = Instrument(symbol="BTC/USDT", market_type=MarketType.CRYPTO, asset_class=AssetClass.CRYPTO, base_currency="USDT")
+    """
+    True End-to-End Live Integration Verification:
+    LIVE Binance API
+    -> BinanceCryptoMarketDataProvider
+    -> CanonicalQuote / CanonicalBar validation
+    -> MarketDataEngine
+    -> Database persistence (SQLite/Postgres)
+    -> Read back from database
+    -> Assert exact quotes, OHLCV values, and provider provenance.
+    -> Verify duplicate ingestion replay is idempotent (0 new rows).
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async_session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    provider = BinanceCryptoMarketDataProvider(timeout=10.0)
+    from app.engines.market_data.providers.registry import MarketDataProviderRegistry
+    MarketDataProviderRegistry.register_provider(provider, as_default_for=[MarketType.CRYPTO])
+    market_engine = MarketDataEngine()
 
     try:
-        quote = await provider.get_quote(inst)
-        assert quote.last_price > Decimal("1000")
-        assert quote.bid > Decimal("1000")
-        assert quote.ask >= quote.bid
-        assert quote.volume_24h > Decimal("0")
-        assert quote.high_24h >= quote.low_24h
-        assert quote.provenance.provider == "BINANCE_PUBLIC"
+        async with async_session() as session:
+            # 1. Retrieve & persist instrument metadata
+            inst = await market_engine.get_instrument("BTC/USDT", MarketType.CRYPTO, db=session)
+            assert inst.symbol == "BTC/USDT"
+            assert inst.tick_size > Decimal("0")
+            assert inst.lot_size > Decimal("0")
+            assert inst.is_tradable is True
+            assert "binance_symbol" in inst.extra_metadata
+            assert inst.extra_metadata["binance_symbol"] == "BTCUSDT"
 
-        start = datetime.now(timezone.utc) - timedelta(days=2)
-        end = datetime.now(timezone.utc)
-        bars = await provider.get_historical_bars(inst, Timeframe.D1, start, end, limit=2)
-        assert len(bars) > 0
-        for b in bars:
-            assert b.high >= max(b.open, b.close, b.low)
-            assert b.low <= min(b.open, b.close, b.high)
+            # Verify instrument persisted to DB
+            db_inst_res = await session.execute(
+                select(MarketInstrument).where(MarketInstrument.symbol == "BTC/USDT")
+            )
+            db_inst = db_inst_res.scalar_one()
+            assert db_inst.symbol == "BTC/USDT"
+            assert db_inst.market_type == "CRYPTO"
+
+            # 2. Retrieve & persist latest quote
+            quote = await market_engine.get_latest_quote("BTC/USDT", MarketType.CRYPTO, db=session)
+            assert quote.last_price > Decimal("1000")
+            assert quote.bid > Decimal("1000")
+            assert quote.ask >= quote.bid
+            assert quote.volume_24h > Decimal("0")
+            assert quote.high_24h >= quote.low_24h
+            assert quote.provenance.provider == "BINANCE_PUBLIC"
+            assert quote.provenance.source == "REST_API_TICKER"
+            assert quote.provenance.retrieved_at.tzinfo is not None
+
+            # Verify quote persisted to DB
+            db_quote_res = await session.execute(
+                select(MarketQuoteLatest).where(MarketQuoteLatest.instrument_id == db_inst.id)
+            )
+            db_quote = db_quote_res.scalar_one()
+            assert db_quote.provider == "BINANCE_PUBLIC"
+            assert db_quote.source == "REST_API_TICKER"
+            assert db_quote.last_price == quote.last_price
+            assert db_quote.high_24h == quote.high_24h
+            assert db_quote.low_24h == quote.low_24h
+            assert db_quote.retrieved_at.tzinfo is not None
+
+            # 3. Retrieve & persist historical daily bars
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(days=5)
+            bars = await market_engine.get_historical_bars(
+                "BTC/USDT", MarketType.CRYPTO, Timeframe.D1, start=start, end=end, limit=3, db=session
+            )
+            assert len(bars) > 0
+            for b in bars:
+                assert b.high >= max(b.open, b.close, b.low)
+                assert b.low <= min(b.open, b.close, b.high)
+                assert b.provenance.provider == "BINANCE_PUBLIC"
+                assert b.provenance.source == "REST_API_KLINES"
+                assert b.provenance.retrieved_at.tzinfo is not None
+
+            # Verify bars persisted to DB
+            db_bars_res = await session.execute(
+                select(MarketBar).where(MarketBar.instrument_id == db_inst.id).order_by(MarketBar.timestamp.asc())
+            )
+            db_bars = db_bars_res.scalars().all()
+            assert len(db_bars) == len(bars)
+            for i, db_b in enumerate(db_bars):
+                assert db_b.provider == "BINANCE_PUBLIC"
+                assert db_b.source == "REST_API_KLINES"
+                assert db_b.close == bars[i].close
+                assert db_b.high == bars[i].high
+                assert db_b.low == bars[i].low
+                assert db_b.open == bars[i].open
+
+            # 4. Verify idempotent replay (zero duplicate rows)
+            c_replay = await market_engine.persist_bars(bars, db=session)
+            assert c_replay == 0
+            total_bars_after = (await session.execute(
+                select(func.count(MarketBar.id)).where(MarketBar.instrument_id == db_inst.id)
+            )).scalar()
+            assert total_bars_after == len(bars)
+
     except (ProviderNetworkError, ProviderTimeoutError):
         pytest.skip("Binance public endpoint unreachable from sandbox")
+    finally:
+        MarketDataProviderRegistry.initialize()
+        await engine.dispose()

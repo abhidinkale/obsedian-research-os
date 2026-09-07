@@ -1,9 +1,12 @@
 from __future__ import annotations
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
+import uuid
 from typing import List, Optional, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.core.config import settings
 from app.core.logging import logger
 from app.schemas.market import MarketType, AssetClass
@@ -55,8 +58,8 @@ class MarketDataEngine:
         clean_symbol = symbol.strip().upper()
         m_type = market_type or self.infer_market_type(clean_symbol)
 
-        # 1. Check cache
-        cached = await self.cache.get_instrument(clean_symbol)
+        # 1. Check cache (market-aware key)
+        cached = await self.cache.get_instrument(clean_symbol, m_type)
         if cached:
             return cached
 
@@ -81,10 +84,11 @@ class MarketDataEngine:
                         is_tradable=db_inst.is_tradable,
                         extra_metadata=db_inst.extra_metadata or {},
                     )
-                    await self.cache.set_instrument(inst)
+                    await self.cache.set_instrument(inst, m_type)
                     return inst
             except Exception as e:
-                logger.debug(f"DB instrument query error: {e}")
+                logger.error(f"DB instrument query error: {e}")
+                raise MarketDataPersistenceError(f"Database error querying instrument: {e}") from e
 
         # 3. Fetch from provider
         provider = MarketDataProviderRegistry.get_provider_for_market(m_type)
@@ -119,35 +123,38 @@ class MarketDataEngine:
                 is_tradable=True,
             )
 
-        # Store in cache
-        await self.cache.set_instrument(inst)
+        # Store in cache (market-aware)
+        await self.cache.set_instrument(inst, m_type)
 
-        # Persist instrument in DB if available
+        # Persist instrument in DB if available (concurrency-safe atomic insert/ignore)
         if db is not None:
             try:
-                stmt = select(MarketInstrument).where(
-                    MarketInstrument.symbol == inst.symbol,
-                    MarketInstrument.market_type == inst.market_type.value,
-                )
-                res = await db.execute(stmt)
-                existing = res.scalar_one_or_none()
-                if not existing:
-                    new_db_inst = MarketInstrument(
-                        symbol=inst.symbol,
-                        market_type=inst.market_type.value,
-                        asset_class=inst.asset_class.value,
-                        name=inst.name,
-                        base_currency=inst.base_currency,
-                        tick_size=inst.tick_size,
-                        lot_size=inst.lot_size,
-                        is_tradable=inst.is_tradable,
-                        extra_metadata=inst.extra_metadata,
-                    )
-                    db.add(new_db_inst)
-                    await db.commit()
+                inst_vals = {
+                    "id": uuid.uuid4(),
+                    "symbol": inst.symbol,
+                    "market_type": inst.market_type.value,
+                    "asset_class": inst.asset_class.value,
+                    "name": inst.name,
+                    "base_currency": inst.base_currency,
+                    "tick_size": inst.tick_size,
+                    "lot_size": inst.lot_size,
+                    "is_tradable": inst.is_tradable,
+                    "extra_metadata": inst.extra_metadata,
+                }
+                bind = db.get_bind()
+                dialect_name = bind.dialect.name if bind else "postgresql"
+                if dialect_name == "sqlite":
+                    i_stmt = sqlite_insert(MarketInstrument).values(inst_vals)
+                    i_stmt = i_stmt.on_conflict_do_nothing(index_elements=["symbol", "market_type"])
+                else:
+                    i_stmt = pg_insert(MarketInstrument).values(inst_vals)
+                    i_stmt = i_stmt.on_conflict_do_nothing(index_elements=["symbol", "market_type"])
+                await db.execute(i_stmt)
+                await db.commit()
             except Exception as e:
                 await db.rollback()
-                logger.debug(f"Instrument DB insert handled: {e}")
+                logger.error(f"Instrument DB insert error: {e}")
+                raise MarketDataPersistenceError(f"Database error saving instrument: {e}") from e
 
         return inst
 
@@ -163,8 +170,8 @@ class MarketDataEngine:
         clean_symbol = symbol.strip().upper()
         m_type = market_type or self.infer_market_type(clean_symbol)
 
-        # 1. Check in-memory quote cache
-        cached_quote = await self.cache.get_quote(clean_symbol)
+        # 1. Check in-memory quote cache (market-aware key)
+        cached_quote = await self.cache.get_quote(clean_symbol, m_type)
         if cached_quote:
             return cached_quote
 
@@ -175,10 +182,10 @@ class MarketDataEngine:
         provider = MarketDataProviderRegistry.get_provider_for_market(m_type)
         quote = await provider.get_quote(instrument)
 
-        # Cache quote (TTL 5s)
-        await self.cache.set_quote(quote, ttl=5.0)
+        # Cache quote (TTL 5s, market-aware)
+        await self.cache.set_quote(quote, m_type, ttl=5.0)
 
-        # Optional DB quote cache persistence
+        # Optional DB quote cache persistence (atomic upsert)
         if db is not None:
             try:
                 stmt = select(MarketInstrument).where(
@@ -188,39 +195,62 @@ class MarketDataEngine:
                 res = await db.execute(stmt)
                 db_inst = res.scalar_one_or_none()
                 if db_inst:
-                    q_stmt = select(MarketQuoteLatest).where(MarketQuoteLatest.instrument_id == db_inst.id)
-                    q_res = await db.execute(q_stmt)
-                    db_quote = q_res.scalar_one_or_none()
-                    if db_quote:
-                        db_quote.bid = quote.bid
-                        db_quote.ask = quote.ask
-                        db_quote.last_price = quote.last_price
-                        db_quote.volume_24h = quote.volume_24h
-                        db_quote.high_24h = quote.high_24h
-                        db_quote.low_24h = quote.low_24h
-                        db_quote.timestamp = quote.timestamp
-                        db_quote.provider = quote.provenance.provider
-                        db_quote.source = quote.provenance.source
-                        db_quote.retrieved_at = quote.provenance.retrieved_at
-                    else:
-                        new_q = MarketQuoteLatest(
-                            instrument_id=db_inst.id,
-                            bid=quote.bid,
-                            ask=quote.ask,
-                            last_price=quote.last_price,
-                            volume_24h=quote.volume_24h,
-                            high_24h=quote.high_24h,
-                            low_24h=quote.low_24h,
-                            timestamp=quote.timestamp,
-                            provider=quote.provenance.provider,
-                            source=quote.provenance.source,
-                            retrieved_at=quote.provenance.retrieved_at,
+                    quote_vals = {
+                        "id": uuid.uuid4(),
+                        "instrument_id": db_inst.id,
+                        "bid": quote.bid,
+                        "ask": quote.ask,
+                        "last_price": quote.last_price,
+                        "volume_24h": quote.volume_24h,
+                        "high_24h": quote.high_24h,
+                        "low_24h": quote.low_24h,
+                        "timestamp": quote.timestamp,
+                        "provider": quote.provenance.provider,
+                        "source": quote.provenance.source,
+                        "retrieved_at": quote.provenance.retrieved_at,
+                    }
+                    bind = db.get_bind()
+                    dialect_name = bind.dialect.name if bind else "postgresql"
+                    if dialect_name == "sqlite":
+                        q_stmt = sqlite_insert(MarketQuoteLatest).values(quote_vals)
+                        q_stmt = q_stmt.on_conflict_do_update(
+                            index_elements=["instrument_id"],
+                            set_={
+                                "bid": q_stmt.excluded.bid,
+                                "ask": q_stmt.excluded.ask,
+                                "last_price": q_stmt.excluded.last_price,
+                                "volume_24h": q_stmt.excluded.volume_24h,
+                                "high_24h": q_stmt.excluded.high_24h,
+                                "low_24h": q_stmt.excluded.low_24h,
+                                "timestamp": q_stmt.excluded.timestamp,
+                                "provider": q_stmt.excluded.provider,
+                                "source": q_stmt.excluded.source,
+                                "retrieved_at": q_stmt.excluded.retrieved_at,
+                            },
                         )
-                        db.add(new_q)
+                    else:
+                        q_stmt = pg_insert(MarketQuoteLatest).values(quote_vals)
+                        q_stmt = q_stmt.on_conflict_do_update(
+                            index_elements=["instrument_id"],
+                            set_={
+                                "bid": q_stmt.excluded.bid,
+                                "ask": q_stmt.excluded.ask,
+                                "last_price": q_stmt.excluded.last_price,
+                                "volume_24h": q_stmt.excluded.volume_24h,
+                                "high_24h": q_stmt.excluded.high_24h,
+                                "low_24h": q_stmt.excluded.low_24h,
+                                "timestamp": q_stmt.excluded.timestamp,
+                                "provider": q_stmt.excluded.provider,
+                                "source": q_stmt.excluded.source,
+                                "retrieved_at": q_stmt.excluded.retrieved_at,
+                            },
+                        )
+                    await db.execute(q_stmt)
                     await db.commit()
             except Exception as e:
                 await db.rollback()
-                logger.debug(f"Quote DB insert handled: {e}")
+                logger.error(f"Quote DB insert error: {e}")
+                raise MarketDataPersistenceError(f"Database error persisting quote: {e}") from e
 
         return quote
 
@@ -229,12 +259,18 @@ class MarketDataEngine:
         Idempotently persists a list of CanonicalBars into the market_bars database table.
         Guarantees that re-ingesting duplicate (instrument, timeframe, timestamp) bars
         does not create duplicates.
+
+        Concurrency & Idempotency:
+        The traditional SELECT-then-INSERT pattern is susceptible to race conditions
+        under concurrent worker execution. We use database-native atomic upserts
+        (PostgreSQL / SQLite ON CONFLICT DO UPDATE) matching the unique constraint
+        uq_bar_instrument_timeframe_timestamp. Updates are applied only when incoming
+        retrieved_at is equal to or greater than existing retrieved_at.
         Raises MarketDataPersistenceError on database failure instead of swallowing it.
         """
         if not bars:
             return 0
 
-        persisted_count = 0
         try:
             symbol = bars[0].symbol
             m_type = bars[0].market_type
@@ -250,6 +286,7 @@ class MarketDataEngine:
                 currency = "INR" if m_type == MarketType.INDIA else ("USD" if m_type == MarketType.US else "USDT")
                 asset_class = AssetClass.CRYPTO if m_type == MarketType.CRYPTO else AssetClass.EQUITY
                 db_inst = MarketInstrument(
+                    id=uuid.uuid4(),
                     symbol=symbol,
                     market_type=m_type.value,
                     asset_class=asset_class.value,
@@ -263,56 +300,68 @@ class MarketDataEngine:
                 await db.commit()
                 await db.refresh(db_inst)
 
+            bind = db.get_bind()
+            dialect_name = bind.dialect.name if bind else "postgresql"
+
+            # Check row count before to determine newly inserted count
+            count_stmt = select(func.count(MarketBar.id)).where(MarketBar.instrument_id == db_inst.id)
+            count_before = (await db.execute(count_stmt)).scalar() or 0
+
             for bar in bars:
                 tf_str = bar.timeframe.value
                 ts = bar.timestamp
+                bar_vals = {
+                    "id": uuid.uuid4(),
+                    "instrument_id": db_inst.id,
+                    "timeframe": tf_str,
+                    "timestamp": ts,
+                    "open": bar.open,
+                    "high": bar.high,
+                    "low": bar.low,
+                    "close": bar.close,
+                    "volume": bar.volume,
+                    "provider": bar.provenance.provider,
+                    "source": bar.provenance.source,
+                    "retrieved_at": bar.provenance.retrieved_at,
+                }
 
-                # Query existing bar
-                check_stmt = select(MarketBar).where(
-                    MarketBar.instrument_id == db_inst.id,
-                    MarketBar.timeframe == tf_str,
-                    MarketBar.timestamp == ts,
-                )
-                bar_res = await db.execute(check_stmt)
-                existing_bar = bar_res.scalar_one_or_none()
-
-                if existing_bar:
-                    # Normalize retrieved_at for comparison (handling SQLite offset-naive return)
-                    existing_retrieved = existing_bar.retrieved_at
-                    if existing_retrieved.tzinfo is None:
-                        existing_retrieved = existing_retrieved.replace(tzinfo=timezone.utc)
-
-                    bar_retrieved = bar.provenance.retrieved_at
-                    if bar_retrieved.tzinfo is None:
-                        bar_retrieved = bar_retrieved.replace(tzinfo=timezone.utc)
-
-                    if bar_retrieved >= existing_retrieved:
-                        existing_bar.open = bar.open
-                        existing_bar.high = bar.high
-                        existing_bar.low = bar.low
-                        existing_bar.close = bar.close
-                        existing_bar.volume = bar.volume
-                        existing_bar.provider = bar.provenance.provider
-                        existing_bar.source = bar.provenance.source
-                        existing_bar.retrieved_at = bar.provenance.retrieved_at
-                else:
-                    new_bar = MarketBar(
-                        instrument_id=db_inst.id,
-                        timeframe=tf_str,
-                        timestamp=ts,
-                        open=bar.open,
-                        high=bar.high,
-                        low=bar.low,
-                        close=bar.close,
-                        volume=bar.volume,
-                        provider=bar.provenance.provider,
-                        source=bar.provenance.source,
-                        retrieved_at=bar.provenance.retrieved_at,
+                if dialect_name == "sqlite":
+                    upsert_stmt = sqlite_insert(MarketBar).values(bar_vals)
+                    upsert_stmt = upsert_stmt.on_conflict_do_update(
+                        index_elements=["instrument_id", "timeframe", "timestamp"],
+                        set_={
+                            "open": upsert_stmt.excluded.open,
+                            "high": upsert_stmt.excluded.high,
+                            "low": upsert_stmt.excluded.low,
+                            "close": upsert_stmt.excluded.close,
+                            "volume": upsert_stmt.excluded.volume,
+                            "provider": upsert_stmt.excluded.provider,
+                            "source": upsert_stmt.excluded.source,
+                            "retrieved_at": upsert_stmt.excluded.retrieved_at,
+                        },
+                        where=upsert_stmt.excluded.retrieved_at >= MarketBar.retrieved_at,
                     )
-                    db.add(new_bar)
-                    persisted_count += 1
+                else:
+                    upsert_stmt = pg_insert(MarketBar).values(bar_vals)
+                    upsert_stmt = upsert_stmt.on_conflict_do_update(
+                        index_elements=["instrument_id", "timeframe", "timestamp"],
+                        set_={
+                            "open": upsert_stmt.excluded.open,
+                            "high": upsert_stmt.excluded.high,
+                            "low": upsert_stmt.excluded.low,
+                            "close": upsert_stmt.excluded.close,
+                            "volume": upsert_stmt.excluded.volume,
+                            "provider": upsert_stmt.excluded.provider,
+                            "source": upsert_stmt.excluded.source,
+                            "retrieved_at": upsert_stmt.excluded.retrieved_at,
+                        },
+                        where=upsert_stmt.excluded.retrieved_at >= MarketBar.retrieved_at,
+                    )
+                await db.execute(upsert_stmt)
 
             await db.commit()
+            count_after = (await db.execute(count_stmt)).scalar() or 0
+            persisted_count = count_after - count_before
             return persisted_count
         except Exception as e:
             await db.rollback()

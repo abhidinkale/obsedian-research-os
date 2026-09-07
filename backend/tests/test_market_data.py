@@ -397,3 +397,39 @@ async def test_sandbox_provider_custom_registration():
     MarketDataProviderRegistry.initialize()
     restored = MarketDataProviderRegistry.get_provider_for_market(MarketType.CRYPTO)
     assert restored.get_provider_name() == "BINANCE_PUBLIC"
+
+
+@pytest.mark.asyncio
+async def test_market_data_cache_multi_market_isolation():
+    """Verifies that identical symbols in different markets (e.g. US:T vs INDIA:T) do not collide in cache."""
+    from app.engines.market_data.cache import MarketDataCache
+    cache = MarketDataCache()
+
+    now_utc = datetime.now(timezone.utc)
+    prov_us = DataProvenance(provider="US_PROV", source="S", retrieved_at=now_utc, source_timestamp=now_utc)
+    quote_us = CanonicalQuote(
+        symbol="T", market_type=MarketType.US, bid=Decimal("20.00"), ask=Decimal("20.05"),
+        last_price=Decimal("20.02"), timestamp=now_utc, provenance=prov_us
+    )
+
+    prov_in = DataProvenance(provider="IN_PROV", source="S", retrieved_at=now_utc, source_timestamp=now_utc)
+    quote_in = CanonicalQuote(
+        symbol="T", market_type=MarketType.INDIA, bid=Decimal("500.00"), ask=Decimal("501.00"),
+        last_price=Decimal("500.50"), timestamp=now_utc, provenance=prov_in
+    )
+
+    # Store both under same symbol "T" but different market types
+    await cache.set_quote(quote_us, MarketType.US)
+    await cache.set_quote(quote_in, MarketType.INDIA)
+
+    cached_us = await cache.get_quote("T", MarketType.US)
+    cached_in = await cache.get_quote("T", MarketType.INDIA)
+
+    assert cached_us is not None
+    assert cached_us.market_type == MarketType.US
+    assert cached_us.last_price == Decimal("20.02")
+
+    assert cached_in is not None
+    assert cached_in.market_type == MarketType.INDIA
+    assert cached_in.last_price == Decimal("500.50")
+

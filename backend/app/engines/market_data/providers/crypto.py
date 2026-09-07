@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional, Dict, Any, Union
 import httpx
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.core.logging import logger
@@ -303,9 +304,15 @@ class BinanceCryptoMarketDataProvider(BaseMarketDataProvider):
                 timestamp=source_ts,
                 provenance=provenance,
             )
-        except Exception as exc:
+        except (ValidationError, KeyError, ValueError, TypeError) as exc:
             raise ProviderResponseError(
                 f"Failed to parse quote payload from Binance: {exc}",
+                provider=self.PROVIDER_NAME,
+                details={"book": book_resp.text[:200], "t24": t24_resp.text[:200]},
+            ) from exc
+        except Exception as exc:
+            raise ProviderResponseError(
+                f"Unexpected error parsing quote from Binance: {exc}",
                 provider=self.PROVIDER_NAME,
                 details={"book": book_resp.text[:200], "t24": t24_resp.text[:200]},
             ) from exc
@@ -379,11 +386,17 @@ class BinanceCryptoMarketDataProvider(BaseMarketDataProvider):
                 )
 
             return bars
-        except (CanonicalBar, ProviderResponseError):
+        except ProviderResponseError:
             raise
-        except Exception as exc:
+        except (ValidationError, KeyError, ValueError, TypeError, IndexError) as exc:
             raise ProviderResponseError(
                 f"Failed to parse klines from Binance: {exc}",
+                provider=self.PROVIDER_NAME,
+                details={"raw": resp.text[:300]},
+            ) from exc
+        except Exception as exc:
+            raise ProviderResponseError(
+                f"Unexpected error parsing klines from Binance: {exc}",
                 provider=self.PROVIDER_NAME,
                 details={"raw": resp.text[:300]},
             ) from exc
