@@ -1,8 +1,9 @@
 from __future__ import annotations
 from fastapi import APIRouter
-from app.api.v1.endpoints import health, markets, market_data
+from app.api.v1.endpoints import health, markets, market_data, backtest
 
 api_router = APIRouter()
 api_router.include_router(health.router, tags=["Health"])
 api_router.include_router(markets.router, tags=["Markets"])
 api_router.include_router(market_data.router, tags=["Market Data Engine"])
+api_router.include_router(backtest.router, tags=["Backtesting Engine"])
