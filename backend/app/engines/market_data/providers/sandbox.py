@@ -67,6 +67,8 @@ class SandboxMarketDataProvider(BaseMarketDataProvider):
             ask=Decimal("100.10"),
             last_price=Decimal("100.05"),
             volume_24h=Decimal("50000"),
+            high_24h=Decimal("102.50"),
+            low_24h=Decimal("99.00"),
             timestamp=now_utc,
             provenance=provenance,
         )

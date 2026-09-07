@@ -86,6 +86,8 @@ class MarketQuoteLatest(Base, UUIDPrimaryKeyMixin):
     ask: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     last_price: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     volume_24h: Mapped[Optional[Decimal]] = mapped_column(Numeric(24, 8), nullable=True)
+    high_24h: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
+    low_24h: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     # Provenance

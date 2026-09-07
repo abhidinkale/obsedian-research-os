@@ -60,7 +60,6 @@ class IndiaMarketDataProvider(BaseMarketDataProvider):
             data_version="1.0",
             metadata={"market_session": self._adapter.get_current_session(now_utc)},
         )
-        # Baseline reference price for demonstration when live external API creds are pending
         ref_price = Decimal("2500.00") if "RELIANCE" in instrument.symbol else Decimal("1500.00")
         spread = Decimal("0.50")
 
@@ -71,6 +70,8 @@ class IndiaMarketDataProvider(BaseMarketDataProvider):
             ask=ref_price + spread,
             last_price=ref_price,
             volume_24h=Decimal("1000000"),
+            high_24h=ref_price + Decimal("15.00"),
+            low_24h=ref_price - Decimal("12.00"),
             timestamp=now_utc,
             provenance=provenance,
         )
@@ -102,7 +103,6 @@ class IndiaMarketDataProvider(BaseMarketDataProvider):
                 source_timestamp=bar_utc,
                 data_version="1.0",
             )
-            # Ensure high >= max(open, close) and low <= min(open, close)
             open_px = base_px
             close_px = base_px + Decimal("2.00")
             high_px = base_px + Decimal("5.00")

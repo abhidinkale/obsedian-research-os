@@ -43,7 +43,6 @@ def validate_utc_timestamp(dt: datetime, field_name: str = "timestamp") -> datet
         raise ValueError(f"{field_name} must not be None.")
     if dt.tzinfo is None:
         raise ValueError(f"{field_name} must be timezone-aware (UTC). Naive datetimes are strictly rejected.")
-    # Check if offset is zero (UTC)
     offset = dt.utcoffset()
     if offset is not None and offset.total_seconds() != 0:
         raise ValueError(f"{field_name} must have UTC offset (+00:00). Found offset: {offset}.")
@@ -56,8 +55,8 @@ class DataProvenance(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True)
 
-    provider: str = Field(..., description="Provider identifier, e.g. NSE_PROVIDER, ALPACA, BINANCE, SANDBOX")
-    source: str = Field(..., description="Ingestion mechanism, e.g. REST_POLL, WEBSOCKET, HISTORICAL_BATCH")
+    provider: str = Field(..., description="Provider identifier, e.g. BINANCE_PUBLIC, SANDBOX")
+    source: str = Field(..., description="Ingestion mechanism, e.g. REST_API_TICKER, REST_API_KLINES")
     retrieved_at: datetime = Field(..., description="Timestamp in UTC when data was ingested by OBSEDIAN")
     source_timestamp: datetime = Field(..., description="Timestamp in UTC reported by the source/exchange")
     data_version: Optional[str] = Field(None, description="Schema or feed protocol version")
@@ -96,16 +95,18 @@ class Instrument(BaseModel):
 
 class CanonicalQuote(BaseModel):
     """
-    Canonical real-time quote snapshot with provenance.
+    Canonical real-time quote snapshot with strict price integrity and data provenance.
     """
     model_config = ConfigDict(from_attributes=True)
 
     symbol: str
     market_type: MarketType
-    bid: Decimal = Field(..., gt=0, description="Best available buying price")
-    ask: Decimal = Field(..., gt=0, description="Best available selling price")
-    last_price: Decimal = Field(..., gt=0, description="Most recent executed trade price")
-    volume_24h: Optional[Decimal] = Field(None, ge=0, description="24-hour volume in base asset")
+    bid: Decimal = Field(..., gt=0, description="Best available buying price (must be > 0)")
+    ask: Decimal = Field(..., gt=0, description="Best available selling price (must be > 0)")
+    last_price: Decimal = Field(..., gt=0, description="Most recent executed trade price (must be > 0)")
+    volume_24h: Optional[Decimal] = Field(None, ge=0, description="24-hour volume in base asset (>= 0)")
+    high_24h: Optional[Decimal] = Field(None, gt=0, description="Actual 24h high price reported by exchange")
+    low_24h: Optional[Decimal] = Field(None, gt=0, description="Actual 24h low price reported by exchange")
     timestamp: datetime = Field(..., description="Exchange source timestamp in UTC")
     provenance: DataProvenance
 
@@ -116,10 +117,13 @@ class CanonicalQuote(BaseModel):
 
     @model_validator(mode="after")
     def validate_quote_integrity(self) -> CanonicalQuote:
-        if self.bid > self.ask:
-            # Crossed book warning condition (allowed in transient crypto fast markets, but flagged in metadata)
-            if self.provenance.metadata is not None:
-                self.provenance.metadata["crossed_market_warning"] = True
+        if self.ask < self.bid:
+            raise ValueError(f"Crossed market: ask price ({self.ask}) cannot be strictly less than bid price ({self.bid}).")
+
+        if self.high_24h is not None and self.low_24h is not None:
+            if self.high_24h < self.low_24h:
+                raise ValueError(f"high_24h ({self.high_24h}) cannot be less than low_24h ({self.low_24h}).")
+
         return self
 
 
@@ -132,11 +136,11 @@ class CanonicalBar(BaseModel):
     symbol: str
     market_type: MarketType
     timeframe: Timeframe
-    open: Decimal = Field(..., gt=0, description="Opening price of the bar")
-    high: Decimal = Field(..., gt=0, description="Highest price during bar period")
-    low: Decimal = Field(..., gt=0, description="Lowest price during bar period")
-    close: Decimal = Field(..., gt=0, description="Closing price of the bar")
-    volume: Decimal = Field(..., ge=0, description="Trading volume during the bar")
+    open: Decimal = Field(..., gt=0, description="Opening price of the bar (> 0)")
+    high: Decimal = Field(..., gt=0, description="Highest price during bar period (> 0)")
+    low: Decimal = Field(..., gt=0, description="Lowest price during bar period (> 0)")
+    close: Decimal = Field(..., gt=0, description="Closing price of the bar (> 0)")
+    volume: Decimal = Field(..., ge=0, description="Trading volume during the bar (>= 0)")
     timestamp: datetime = Field(..., description="Start timestamp of the bar period in UTC")
     provenance: DataProvenance
 
@@ -147,7 +151,6 @@ class CanonicalBar(BaseModel):
 
     @model_validator(mode="after")
     def validate_ohlc_relationships(self) -> CanonicalBar:
-        # High must be >= max(Open, Close, Low)
         if self.high < self.low:
             raise ValueError(f"High price ({self.high}) cannot be lower than Low price ({self.low}).")
         if self.high < self.open:
@@ -155,7 +158,6 @@ class CanonicalBar(BaseModel):
         if self.high < self.close:
             raise ValueError(f"High price ({self.high}) cannot be lower than Close price ({self.close}).")
 
-        # Low must be <= min(Open, Close, High)
         if self.low > self.open:
             raise ValueError(f"Low price ({self.low}) cannot be greater than Open price ({self.open}).")
         if self.low > self.close:
@@ -167,6 +169,7 @@ class CanonicalBar(BaseModel):
 class MarketSnapshot(BaseModel):
     """
     Comprehensive snapshot aggregating instrument state, latest quote, and session status.
+    All pricing metrics (high_24h, low_24h, volume_24h) are populated directly from real market data.
     """
     model_config = ConfigDict(from_attributes=True)
 

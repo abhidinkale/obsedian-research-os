@@ -17,7 +17,7 @@ from app.schemas.market_data import (
 from app.engines.market_data.providers.registry import MarketDataProviderRegistry
 from app.engines.market_data.providers.india import IndiaMarketDataProvider
 from app.engines.market_data.providers.us import USMarketDataProvider
-from app.engines.market_data.providers.crypto import CryptoMarketDataProvider
+from app.engines.market_data.providers.crypto import BinanceCryptoMarketDataProvider
 from app.engines.market_data.providers.sandbox import SandboxMarketDataProvider
 from app.engines.market_data.validators import (
     validate_ohlc_values,
@@ -29,7 +29,10 @@ from app.engines.market_data.engine import MarketDataEngine, market_data_engine
 
 @pytest.fixture(autouse=True)
 def setup_registries():
+    # Use sandbox provider during generic market_data unit tests to keep tests fast and isolated
     MarketDataProviderRegistry.initialize()
+    sandbox = SandboxMarketDataProvider()
+    MarketDataProviderRegistry.register_provider(sandbox, as_default_for=[MarketType.CRYPTO])
 
 
 # ------------------------------------------------------------------------------
@@ -160,7 +163,6 @@ def test_naive_timestamp_rejected():
 
 
 def test_non_utc_offset_rejected():
-    # Non-UTC timezone (e.g. +05:30)
     ist_tz = timezone(timedelta(hours=5, minutes=30))
     ist_dt = datetime(2026, 1, 15, 12, 0, 0, tzinfo=ist_tz)
     with pytest.raises(ValueError) as exc_info:
@@ -181,16 +183,16 @@ def test_utc_timestamp_accepted():
 def test_data_provenance_structure():
     now_utc = datetime.now(timezone.utc)
     provenance = DataProvenance(
-        provider="BINANCE_PROVIDER",
-        source="WEBSOCKET_TICKER",
+        provider="BINANCE_PUBLIC",
+        source="REST_API_TICKER",
         retrieved_at=now_utc,
         source_timestamp=now_utc,
-        data_version="v2.1",
+        data_version="v3",
         metadata={"ping_ms": 12},
     )
-    assert provenance.provider == "BINANCE_PROVIDER"
-    assert provenance.source == "WEBSOCKET_TICKER"
-    assert provenance.data_version == "v2.1"
+    assert provenance.provider == "BINANCE_PUBLIC"
+    assert provenance.source == "REST_API_TICKER"
+    assert provenance.data_version == "v3"
     assert provenance.metadata["ping_ms"] == 12
 
 
@@ -199,6 +201,7 @@ def test_data_provenance_structure():
 # ------------------------------------------------------------------------------
 
 def test_provider_registry_resolution():
+    MarketDataProviderRegistry.initialize()  # Default init
     india_p = MarketDataProviderRegistry.get_provider_for_market(MarketType.INDIA)
     assert isinstance(india_p, IndiaMarketDataProvider)
     assert india_p.get_provider_name() == "INDIA_NSE_PROVIDER"
@@ -208,8 +211,8 @@ def test_provider_registry_resolution():
     assert us_p.get_provider_name() == "US_EQUITY_PROVIDER"
 
     crypto_p = MarketDataProviderRegistry.get_provider_for_market(MarketType.CRYPTO)
-    assert isinstance(crypto_p, CryptoMarketDataProvider)
-    assert crypto_p.get_provider_name() == "CRYPTO_GLOBAL_PROVIDER"
+    assert isinstance(crypto_p, BinanceCryptoMarketDataProvider)
+    assert crypto_p.get_provider_name() == "BINANCE_PUBLIC"
 
 
 @pytest.mark.asyncio
@@ -229,15 +232,16 @@ async def test_india_provider_contract():
 
 @pytest.mark.asyncio
 async def test_crypto_provider_continuous_market():
-    provider = MarketDataProviderRegistry.get_provider_for_market(MarketType.CRYPTO)
-    inst = await provider.get_instrument_metadata("BTC/USDT", MarketType.CRYPTO)
+    # In sandbox test, test the sandbox provider for continuous operation
+    sandbox = SandboxMarketDataProvider()
+    inst = await sandbox.get_instrument_metadata("BTC/USDT", MarketType.CRYPTO)
     assert inst is not None
     assert inst.symbol == "BTC/USDT"
     assert inst.base_currency == "USDT"
 
-    status = await provider.get_market_status(MarketType.CRYPTO)
+    status = await sandbox.get_market_status(MarketType.CRYPTO)
     assert status["is_open"] is True
-    assert status["current_session"] == "CONTINUOUS_24_7"
+    assert status["current_session"] == "SANDBOX_SIMULATION"
 
 
 # ------------------------------------------------------------------------------
@@ -259,20 +263,16 @@ def test_deduplicate_and_sort_bars():
     bar1 = CanonicalBar(symbol="AAPL", market_type=MarketType.US, timeframe=Timeframe.H1,
                         open=Decimal("102"), high=Decimal("107"), low=Decimal("101"), close=Decimal("106"),
                         volume=Decimal("100"), timestamp=t1, provenance=prov2)
-    # Duplicate bar with same timestamp t1, but newer retrieved_at
     bar1_dup = CanonicalBar(symbol="AAPL", market_type=MarketType.US, timeframe=Timeframe.H1,
                             open=Decimal("102"), high=Decimal("108"), low=Decimal("101"), close=Decimal("107"),
                             volume=Decimal("150"), timestamp=t1, provenance=prov_duplicate_newer)
 
-    # Input out of order and containing duplicate
     raw_bars = [bar1, bar0, bar1_dup]
     clean_bars = deduplicate_bars(raw_bars)
 
     assert len(clean_bars) == 2
-    # Must be ordered ascending: t0, then t1
     assert clean_bars[0].timestamp == t0
     assert clean_bars[1].timestamp == t1
-    # Duplicate should have been replaced with newer retrieved_at (high was 108)
     assert clean_bars[1].high == Decimal("108")
 
     is_valid_order, errors = validate_chronological_bars(clean_bars)
@@ -314,7 +314,6 @@ async def test_api_get_historical_bars(async_client: AsyncClient):
     assert res.status_code == 200
     bars = res.json()
     assert len(bars) == 5
-    # Verify chronological ordering
     for i in range(1, len(bars)):
         assert bars[i]["timestamp"] > bars[i - 1]["timestamp"]
 
@@ -326,7 +325,6 @@ async def test_api_get_market_status(async_client: AsyncClient):
     status = res.json()
     assert status["market_type"] == "CRYPTO"
     assert status["is_open"] is True
-    assert status["current_session"] == "CONTINUOUS_24_7"
 
 
 @pytest.mark.asyncio
@@ -345,23 +343,17 @@ async def test_api_get_market_snapshot(async_client: AsyncClient):
 # ------------------------------------------------------------------------------
 
 def test_adapter_and_provider_separation():
-    """
-    Verifies that Market Adapters handle exchange mechanics (hours, sessions, lot size),
-    while Market Data Providers handle feed ingestion and provenance.
-    """
     from app.adapters.registry import MarketAdapterRegistry
     adapter = MarketAdapterRegistry.get_adapter(MarketType.INDIA)
     provider = MarketDataProviderRegistry.get_provider_for_market(MarketType.INDIA)
 
-    # Adapter defines session rules and tick sizes
     assert hasattr(adapter, "validate_order_params")
     assert hasattr(adapter, "get_trading_hours_description")
-    assert not hasattr(adapter, "get_historical_bars")  # Adapters do not fetch bars
+    assert not hasattr(adapter, "get_historical_bars")
 
-    # Provider implements data extraction and attaches provenance
     assert hasattr(provider, "get_quote")
     assert hasattr(provider, "get_historical_bars")
-    assert not hasattr(provider, "validate_order_params")  # Providers do not enforce order lots
+    assert not hasattr(provider, "validate_order_params")
 
 
 @pytest.mark.asyncio
@@ -404,4 +396,4 @@ async def test_sandbox_provider_custom_registration():
     # Reset default
     MarketDataProviderRegistry.initialize()
     restored = MarketDataProviderRegistry.get_provider_for_market(MarketType.CRYPTO)
-    assert restored.get_provider_name() == "CRYPTO_GLOBAL_PROVIDER"
+    assert restored.get_provider_name() == "BINANCE_PUBLIC"

@@ -69,6 +69,8 @@ class USMarketDataProvider(BaseMarketDataProvider):
             ask=ref_price + spread,
             last_price=ref_price,
             volume_24h=Decimal("45000000"),
+            high_24h=ref_price + Decimal("2.50"),
+            low_24h=ref_price - Decimal("1.80"),
             timestamp=now_utc,
             provenance=provenance,
         )

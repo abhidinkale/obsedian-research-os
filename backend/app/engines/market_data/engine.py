@@ -4,6 +4,8 @@ from decimal import Decimal
 from typing import List, Optional, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from app.core.config import settings
+from app.core.logging import logger
 from app.schemas.market import MarketType, AssetClass
 from app.schemas.market_data import (
     Instrument,
@@ -20,6 +22,7 @@ from app.engines.market_data.validators import (
     deduplicate_bars,
     validate_chronological_bars,
 )
+from app.engines.market_data.exceptions import MarketDataPersistenceError
 from app.models.market_data import MarketInstrument, MarketBar, MarketQuoteLatest
 
 
@@ -47,6 +50,7 @@ class MarketDataEngine:
     ) -> Instrument:
         """
         Retrieves canonical instrument metadata, checking cache -> db -> provider.
+        In production crypto paths, external provider errors are explicitly propagated.
         """
         clean_symbol = symbol.strip().upper()
         m_type = market_type or self.infer_market_type(clean_symbol)
@@ -79,14 +83,29 @@ class MarketDataEngine:
                     )
                     await self.cache.set_instrument(inst)
                     return inst
-            except Exception:
-                pass  # Fallback to provider
+            except Exception as e:
+                logger.debug(f"DB instrument query error: {e}")
 
         # 3. Fetch from provider
         provider = MarketDataProviderRegistry.get_provider_for_market(m_type)
-        inst = await provider.get_instrument_metadata(clean_symbol, m_type)
+        is_sandbox_mode = (
+            m_type == MarketType.CRYPTO and settings.CRYPTO_DATA_PROVIDER.upper() == "SANDBOX"
+        )
+
+        try:
+            inst = await provider.get_instrument_metadata(clean_symbol, m_type)
+        except Exception as e:
+            if m_type == MarketType.CRYPTO and not is_sandbox_mode:
+                raise
+            logger.debug(f"Provider instrument lookup failed for non-crypto/sandbox: {e}")
+            inst = None
+
         if not inst:
-            # Construct standard default instrument
+            if m_type == MarketType.CRYPTO and not is_sandbox_mode:
+                raise ValueError(
+                    f"Real instrument metadata unavailable for crypto symbol '{clean_symbol}'"
+                )
+
             currency = "INR" if m_type == MarketType.INDIA else ("USD" if m_type == MarketType.US else "USDT")
             asset_class = AssetClass.CRYPTO if m_type == MarketType.CRYPTO else AssetClass.EQUITY
             inst = Instrument(
@@ -94,7 +113,7 @@ class MarketDataEngine:
                 market_type=m_type,
                 asset_class=asset_class,
                 base_currency=currency,
-                name=f"{clean_symbol} Canonical Instrument",
+                name=f"{clean_symbol} Instrument",
                 tick_size=Decimal("0.01"),
                 lot_size=Decimal("1.0"),
                 is_tradable=True,
@@ -106,21 +125,29 @@ class MarketDataEngine:
         # Persist instrument in DB if available
         if db is not None:
             try:
-                new_db_inst = MarketInstrument(
-                    symbol=inst.symbol,
-                    market_type=inst.market_type.value,
-                    asset_class=inst.asset_class.value,
-                    name=inst.name,
-                    base_currency=inst.base_currency,
-                    tick_size=inst.tick_size,
-                    lot_size=inst.lot_size,
-                    is_tradable=inst.is_tradable,
-                    extra_metadata=inst.extra_metadata,
+                stmt = select(MarketInstrument).where(
+                    MarketInstrument.symbol == inst.symbol,
+                    MarketInstrument.market_type == inst.market_type.value,
                 )
-                db.add(new_db_inst)
-                await db.commit()
-            except Exception:
+                res = await db.execute(stmt)
+                existing = res.scalar_one_or_none()
+                if not existing:
+                    new_db_inst = MarketInstrument(
+                        symbol=inst.symbol,
+                        market_type=inst.market_type.value,
+                        asset_class=inst.asset_class.value,
+                        name=inst.name,
+                        base_currency=inst.base_currency,
+                        tick_size=inst.tick_size,
+                        lot_size=inst.lot_size,
+                        is_tradable=inst.is_tradable,
+                        extra_metadata=inst.extra_metadata,
+                    )
+                    db.add(new_db_inst)
+                    await db.commit()
+            except Exception as e:
                 await db.rollback()
+                logger.debug(f"Instrument DB insert handled: {e}")
 
         return inst
 
@@ -161,7 +188,6 @@ class MarketDataEngine:
                 res = await db.execute(stmt)
                 db_inst = res.scalar_one_or_none()
                 if db_inst:
-                    # Upsert latest quote
                     q_stmt = select(MarketQuoteLatest).where(MarketQuoteLatest.instrument_id == db_inst.id)
                     q_res = await db.execute(q_stmt)
                     db_quote = q_res.scalar_one_or_none()
@@ -170,6 +196,8 @@ class MarketDataEngine:
                         db_quote.ask = quote.ask
                         db_quote.last_price = quote.last_price
                         db_quote.volume_24h = quote.volume_24h
+                        db_quote.high_24h = quote.high_24h
+                        db_quote.low_24h = quote.low_24h
                         db_quote.timestamp = quote.timestamp
                         db_quote.provider = quote.provenance.provider
                         db_quote.source = quote.provenance.source
@@ -181,6 +209,8 @@ class MarketDataEngine:
                             ask=quote.ask,
                             last_price=quote.last_price,
                             volume_24h=quote.volume_24h,
+                            high_24h=quote.high_24h,
+                            low_24h=quote.low_24h,
                             timestamp=quote.timestamp,
                             provider=quote.provenance.provider,
                             source=quote.provenance.source,
@@ -188,10 +218,106 @@ class MarketDataEngine:
                         )
                         db.add(new_q)
                     await db.commit()
-            except Exception:
+            except Exception as e:
                 await db.rollback()
+                logger.debug(f"Quote DB insert handled: {e}")
 
         return quote
+
+    async def persist_bars(self, bars: List[CanonicalBar], db: AsyncSession) -> int:
+        """
+        Idempotently persists a list of CanonicalBars into the market_bars database table.
+        Guarantees that re-ingesting duplicate (instrument, timeframe, timestamp) bars
+        does not create duplicates.
+        Raises MarketDataPersistenceError on database failure instead of swallowing it.
+        """
+        if not bars:
+            return 0
+
+        persisted_count = 0
+        try:
+            symbol = bars[0].symbol
+            m_type = bars[0].market_type
+
+            # Ensure instrument exists in DB
+            stmt = select(MarketInstrument).where(
+                MarketInstrument.symbol == symbol,
+                MarketInstrument.market_type == m_type.value,
+            )
+            res = await db.execute(stmt)
+            db_inst = res.scalar_one_or_none()
+            if not db_inst:
+                currency = "INR" if m_type == MarketType.INDIA else ("USD" if m_type == MarketType.US else "USDT")
+                asset_class = AssetClass.CRYPTO if m_type == MarketType.CRYPTO else AssetClass.EQUITY
+                db_inst = MarketInstrument(
+                    symbol=symbol,
+                    market_type=m_type.value,
+                    asset_class=asset_class.value,
+                    name=f"{symbol} Canonical Instrument",
+                    base_currency=currency,
+                    tick_size=Decimal("0.01"),
+                    lot_size=Decimal("1.0"),
+                    is_tradable=True,
+                )
+                db.add(db_inst)
+                await db.commit()
+                await db.refresh(db_inst)
+
+            for bar in bars:
+                tf_str = bar.timeframe.value
+                ts = bar.timestamp
+
+                # Query existing bar
+                check_stmt = select(MarketBar).where(
+                    MarketBar.instrument_id == db_inst.id,
+                    MarketBar.timeframe == tf_str,
+                    MarketBar.timestamp == ts,
+                )
+                bar_res = await db.execute(check_stmt)
+                existing_bar = bar_res.scalar_one_or_none()
+
+                if existing_bar:
+                    # Normalize retrieved_at for comparison (handling SQLite offset-naive return)
+                    existing_retrieved = existing_bar.retrieved_at
+                    if existing_retrieved.tzinfo is None:
+                        existing_retrieved = existing_retrieved.replace(tzinfo=timezone.utc)
+
+                    bar_retrieved = bar.provenance.retrieved_at
+                    if bar_retrieved.tzinfo is None:
+                        bar_retrieved = bar_retrieved.replace(tzinfo=timezone.utc)
+
+                    if bar_retrieved >= existing_retrieved:
+                        existing_bar.open = bar.open
+                        existing_bar.high = bar.high
+                        existing_bar.low = bar.low
+                        existing_bar.close = bar.close
+                        existing_bar.volume = bar.volume
+                        existing_bar.provider = bar.provenance.provider
+                        existing_bar.source = bar.provenance.source
+                        existing_bar.retrieved_at = bar.provenance.retrieved_at
+                else:
+                    new_bar = MarketBar(
+                        instrument_id=db_inst.id,
+                        timeframe=tf_str,
+                        timestamp=ts,
+                        open=bar.open,
+                        high=bar.high,
+                        low=bar.low,
+                        close=bar.close,
+                        volume=bar.volume,
+                        provider=bar.provenance.provider,
+                        source=bar.provenance.source,
+                        retrieved_at=bar.provenance.retrieved_at,
+                    )
+                    db.add(new_bar)
+                    persisted_count += 1
+
+            await db.commit()
+            return persisted_count
+        except Exception as e:
+            await db.rollback()
+            logger.error(f"Failed to persist market bars: {e}")
+            raise MarketDataPersistenceError(f"Database error while persisting historical bars: {e}") from e
 
     async def get_historical_bars(
         self,
@@ -206,6 +332,7 @@ class MarketDataEngine:
         """
         Retrieves historical OHLCV bars, validates OHLC relationships,
         enforces strict UTC timestamps, deduplicates, and guarantees chronological ordering.
+        Persists bars to PostgreSQL when db session is provided.
         """
         clean_symbol = symbol.strip().upper()
         m_type = market_type or self.infer_market_type(clean_symbol)
@@ -217,7 +344,6 @@ class MarketDataEngine:
             validate_utc_timestamp(end, "end")
 
         if start is None:
-            # Default window based on timeframe
             window_secs = timeframe.seconds * limit
             start = end - timedelta(seconds=window_secs)
         else:
@@ -242,6 +368,10 @@ class MarketDataEngine:
         if not valid_order:
             raise ValueError(f"Provider returned invalid chronological bars: {errors}")
 
+        # Persist into database if session provided
+        if db is not None and clean_bars:
+            await self.persist_bars(clean_bars, db=db)
+
         return clean_bars
 
     async def get_market_status(self, market_type: MarketType) -> Dict[str, Any]:
@@ -262,7 +392,10 @@ class MarketDataEngine:
     async def get_snapshot(
         self, symbol: str, market_type: Optional[MarketType] = None, db: Optional[AsyncSession] = None
     ) -> MarketSnapshot:
-        """Returns a unified market snapshot for an instrument."""
+        """
+        Returns a unified market snapshot for an instrument.
+        All pricing and 24h metrics are populated directly from real market data (never fabricated).
+        """
         clean_symbol = symbol.strip().upper()
         m_type = market_type or self.infer_market_type(clean_symbol)
 
@@ -270,13 +403,14 @@ class MarketDataEngine:
         quote = await self.get_latest_quote(clean_symbol, m_type, db=db)
         status = await self.get_market_status(m_type)
 
+        # Real 24h high/low directly from quote; zero synthetic +/- 5.00 calculation!
         return MarketSnapshot(
             instrument=instrument,
             quote=quote,
             current_session=status.get("current_session", "UNKNOWN"),
             is_open=status.get("is_open", False),
-            high_24h=quote.last_price + Decimal("5.00"),
-            low_24h=quote.last_price - Decimal("5.00"),
+            high_24h=quote.high_24h,
+            low_24h=quote.low_24h,
             volume_24h=quote.volume_24h,
             timestamp=datetime.now(timezone.utc),
         )

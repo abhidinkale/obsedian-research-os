@@ -1,17 +1,19 @@
 from __future__ import annotations
 from typing import Dict, List, Optional
+from app.core.config import settings
 from app.schemas.market import MarketType
 from app.engines.market_data.providers.base import BaseMarketDataProvider
 from app.engines.market_data.providers.india import IndiaMarketDataProvider
 from app.engines.market_data.providers.us import USMarketDataProvider
-from app.engines.market_data.providers.crypto import CryptoMarketDataProvider
+from app.engines.market_data.providers.crypto import BinanceCryptoMarketDataProvider
 from app.engines.market_data.providers.sandbox import SandboxMarketDataProvider
 
 
 class MarketDataProviderRegistry:
     """
     Central registry and factory for market data providers.
-    Maintains default providers per market type and allows lookup by provider name.
+    Directs production requests to real market providers (e.g. Binance)
+    while isolating Sandbox/Mock providers for offline testing.
     """
 
     _providers_by_market: Dict[MarketType, BaseMarketDataProvider] = {}
@@ -20,11 +22,16 @@ class MarketDataProviderRegistry:
 
     @classmethod
     def initialize(cls) -> None:
-        """Initializes default built-in providers."""
+        """Initializes default providers based on environment configuration."""
         india = IndiaMarketDataProvider()
         us = USMarketDataProvider()
-        crypto = CryptoMarketDataProvider()
         sandbox = SandboxMarketDataProvider()
+
+        # Crypto provider: Real Binance or Sandbox depending on config
+        if settings.CRYPTO_DATA_PROVIDER.upper() == "SANDBOX":
+            crypto = sandbox
+        else:
+            crypto = BinanceCryptoMarketDataProvider()
 
         cls._providers_by_market = {
             MarketType.INDIA: india,
@@ -46,7 +53,9 @@ class MarketDataProviderRegistry:
         provider: BaseMarketDataProvider,
         as_default_for: Optional[List[MarketType]] = None,
     ) -> None:
-        """Allows registering custom or mock providers."""
+        """Registers a custom provider instance (used in tests/plugins)."""
+        if not cls._initialized:
+            cls.initialize()
         cls._providers_by_name[provider.get_provider_name()] = provider
         if as_default_for:
             for m in as_default_for:

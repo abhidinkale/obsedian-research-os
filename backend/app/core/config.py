@@ -36,6 +36,19 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "postgresql+asyncpg://obsedian:obsedian_secret@localhost:5432/obsedian_db"
 
+    # Market Data Providers Configuration
+    CRYPTO_DATA_PROVIDER: str = "BINANCE"  # Options: BINANCE, SANDBOX
+    BINANCE_BASE_URL: str = "https://api.binance.com"
+    MARKET_DATA_TIMEOUT_SECONDS: float = 10.0
+    MARKET_DATA_MAX_RETRIES: int = 3
+    MARKET_DATA_BACKOFF_FACTOR: float = 0.5
+
+    # Optional credentials for future vendor integrations (Never hardcoded)
+    BINANCE_API_KEY: str = ""
+    BINANCE_SECRET_KEY: str = ""
+    ALPACA_API_KEY_ID: str = ""
+    ALPACA_SECRET_KEY: str = ""
+
     # Model config for reading .env
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),

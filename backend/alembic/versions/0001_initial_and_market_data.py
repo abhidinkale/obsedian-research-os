@@ -133,6 +133,8 @@ def upgrade() -> None:
         sa.Column("ask", sa.Numeric(18, 6), nullable=False),
         sa.Column("last_price", sa.Numeric(18, 6), nullable=False),
         sa.Column("volume_24h", sa.Numeric(24, 8), nullable=True),
+        sa.Column("high_24h", sa.Numeric(18, 6), nullable=True),
+        sa.Column("low_24h", sa.Numeric(18, 6), nullable=True),
         sa.Column("timestamp", sa.DateTime(timezone=True), nullable=False),
         sa.Column("provider", sa.String(50), nullable=False),
         sa.Column("source", sa.String(50), nullable=False),
