@@ -86,6 +86,16 @@ class EquityPoint(BaseModel):
     peak_equity: Decimal = Decimal("0")
 
 
+class BenchmarkMetrics(BaseModel):
+    benchmark_symbol: str
+    benchmark_return_pct: Decimal
+    relative_return_pct: Decimal
+    beta: Decimal
+    alpha_annualized: Decimal
+    tracking_error_pct: Decimal
+    information_ratio: Optional[Decimal] = None
+
+
 class PerformanceMetrics(BaseModel):
     initial_capital: Decimal
     ending_capital: Decimal
@@ -101,6 +111,7 @@ class PerformanceMetrics(BaseModel):
     win_rate_pct: Decimal
     profit_factor: Optional[Decimal] = None
     total_fees_paid: Decimal
+    benchmark_metrics: Optional[BenchmarkMetrics] = None
 
 
 class BacktestConfig(BaseModel):
@@ -108,6 +119,7 @@ class BacktestConfig(BaseModel):
     fee_bps: Decimal = Field(default=Decimal("10.0"), ge=0, description="Transaction fee in basis points (10 bps = 0.1%)")
     slippage_bps: Decimal = Field(default=Decimal("5.0"), ge=0, description="Execution slippage in basis points")
     execution_mode: ExecutionMode = ExecutionMode.NEXT_BAR_OPEN
+    allow_fractional_shares: bool = True
 
 
 class BacktestRunRequest(BaseModel):
@@ -120,16 +132,117 @@ class BacktestRunRequest(BaseModel):
     strategy_name: str = "sma_crossover"
     strategy_params: Dict[str, Any] = Field(default_factory=dict)
     config: BacktestConfig = Field(default_factory=BacktestConfig)
+    benchmark_symbol: Optional[str] = None
 
 
 class BacktestRunResponse(BaseModel):
+    run_id: Optional[str] = None
     symbol: str
     market_type: MarketType
     timeframe: str
     strategy_name: str
+    strategy_params: Dict[str, Any] = Field(default_factory=dict)
     bars_processed: int
     config: BacktestConfig
     metrics: PerformanceMetrics
+    benchmark_metrics: Optional[BenchmarkMetrics] = None
     final_positions: List[PositionSnapshot]
     equity_curve: List[EquityPoint]
     trades: List[Trade]
+
+
+class MultiAssetBacktestRunRequest(BaseModel):
+    symbols: List[str] = Field(min_length=1, default=["BTC/USDT", "ETH/USDT"])
+    market_type: MarketType = MarketType.CRYPTO
+    timeframe: Timeframe = Timeframe.D1
+    start: Optional[datetime] = None
+    end: Optional[datetime] = None
+    limit: int = Field(default=100, ge=10, le=1000)
+    strategy_name: str = "multi_asset_equal_weight"
+    strategy_params: Dict[str, Any] = Field(default_factory=dict)
+    config: BacktestConfig = Field(default_factory=BacktestConfig)
+    benchmark_symbol: Optional[str] = "BTC/USDT"
+
+
+class MultiAssetBacktestRunResponse(BaseModel):
+    run_id: Optional[str] = None
+    symbols: List[str]
+    market_type: MarketType
+    timeframe: str
+    strategy_name: str
+    strategy_params: Dict[str, Any] = Field(default_factory=dict)
+    bars_processed_by_symbol: Dict[str, int]
+    total_timesteps: int
+    config: BacktestConfig
+    metrics: PerformanceMetrics
+    benchmark_metrics: Optional[BenchmarkMetrics] = None
+    final_positions: List[PositionSnapshot]
+    equity_curve: List[EquityPoint]
+    trades: List[Trade]
+
+
+class OutOfSampleRequest(BaseModel):
+    symbols: List[str] = Field(min_length=1, default=["BTC/USDT"])
+    market_type: MarketType = MarketType.CRYPTO
+    timeframe: Timeframe = Timeframe.D1
+    limit: int = Field(default=100, ge=20, le=1000)
+    in_sample_ratio: float = Field(default=0.70, gt=0.1, lt=0.9, description="Ratio of bars dedicated to in-sample training")
+    strategy_name: str = "sma_crossover"
+    strategy_params: Dict[str, Any] = Field(default_factory=dict)
+    config: BacktestConfig = Field(default_factory=BacktestConfig)
+    benchmark_symbol: Optional[str] = "BTC/USDT"
+
+
+class OutOfSampleResponse(BaseModel):
+    in_sample_range: Dict[str, str]
+    out_of_sample_range: Dict[str, str]
+    in_sample_bars: int
+    out_of_sample_bars: int
+    in_sample_metrics: PerformanceMetrics
+    out_of_sample_metrics: PerformanceMetrics
+    return_degradation_ratio: Optional[Decimal] = None
+    sharpe_degradation_ratio: Optional[Decimal] = None
+    in_sample_response: BacktestRunResponse
+    out_of_sample_response: BacktestRunResponse
+
+
+class SensitivityScenario(BaseModel):
+    fee_bps: Decimal
+    slippage_bps: Decimal
+    ending_capital: Decimal
+    net_profit: Decimal
+    total_return_pct: Decimal
+    max_drawdown_pct: Decimal
+    sharpe_ratio: Optional[Decimal] = None
+    total_fees_paid: Decimal
+    total_trades: int
+
+
+class SensitivityAnalysisRequest(BaseModel):
+    symbol: str = "BTC/USDT"
+    market_type: MarketType = MarketType.CRYPTO
+    timeframe: Timeframe = Timeframe.D1
+    limit: int = Field(default=100, ge=10, le=1000)
+    strategy_name: str = "sma_crossover"
+    strategy_params: Dict[str, Any] = Field(default_factory=dict)
+    base_capital: Decimal = Field(default=Decimal("100000.00"), gt=0)
+    fee_bps_grid: List[Decimal] = Field(default=[Decimal("0.0"), Decimal("5.0"), Decimal("10.0"), Decimal("20.0")])
+    slippage_bps_grid: List[Decimal] = Field(default=[Decimal("0.0"), Decimal("5.0"), Decimal("10.0")])
+
+
+class SensitivityAnalysisResponse(BaseModel):
+    symbol: str
+    strategy_name: str
+    bars_processed: int
+    scenarios: List[SensitivityScenario]
+    baseline_return_pct: Decimal
+    worst_case_return_pct: Decimal
+    friction_break_even_found: bool
+    break_even_fee_bps: Optional[Decimal] = None
+
+
+class StrategyMetadata(BaseModel):
+    name: str
+    description: str
+    is_multi_asset: bool
+    parameters: Dict[str, Any]

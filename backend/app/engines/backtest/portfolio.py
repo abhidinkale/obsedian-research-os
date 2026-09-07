@@ -144,14 +144,12 @@ class SimulatedPortfolio:
         Updates current prices for open positions, computes total portfolio equity,
         peak equity, and drawdown percentage.
         """
-        holdings_value = Decimal("0")
         for sym, price in prices.items():
             clean = sym.strip().upper()
             if clean in self.positions:
-                pos = self.positions[clean]
-                pos.current_price = price
-                holdings_value += pos.market_value
+                self.positions[clean].current_price = price
 
+        holdings_value = sum((pos.market_value for pos in self.positions.values()), Decimal("0"))
         total_equity = self.cash + holdings_value
         if total_equity > self.peak_equity:
             self.peak_equity = total_equity

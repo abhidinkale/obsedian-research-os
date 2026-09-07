@@ -1,11 +1,13 @@
 from __future__ import annotations
 import math
 from decimal import Decimal
-from typing import List, Optional
+from datetime import datetime
+from typing import List, Optional, Dict, Any
 from app.schemas.backtest import (
     Trade,
     EquityPoint,
     PerformanceMetrics,
+    BenchmarkMetrics,
     OrderSide,
 )
 
@@ -118,4 +120,104 @@ def calculate_performance_metrics(
         win_rate_pct=round(win_rate_pct, 2),
         profit_factor=profit_factor,
         total_fees_paid=round(total_fees_paid, 2),
+    )
+
+
+def calculate_benchmark_metrics(
+    strategy_equity_curve: List[EquityPoint],
+    benchmark_bars: List[Any],  # List of CanonicalBar or items with timestamp and close
+    benchmark_symbol: str = "BTC/USDT",
+    annualization_factor: float = 365.0,
+) -> Optional[BenchmarkMetrics]:
+    """
+    Computes benchmark-relative quantitative risk and return statistics:
+    - Relative Return % (Strategy Return - Benchmark Return)
+    - Beta (Sensitivity of strategy returns to benchmark returns)
+    - Annualized Jensen's Alpha (Excess risk-adjusted return over benchmark)
+    - Tracking Error % (Volatility of excess returns)
+    - Information Ratio (Risk-adjusted excess return per unit of tracking error)
+    """
+    from app.schemas.backtest import BenchmarkMetrics
+
+    if len(strategy_equity_curve) < 2 or len(benchmark_bars) < 2:
+        return None
+
+    # Index benchmark bars by timestamp
+    bench_price_by_time: Dict[datetime, float] = {}
+    for b in benchmark_bars:
+        bench_price_by_time[b.timestamp] = float(b.close)
+
+    # Match timestamps
+    strat_returns: List[float] = []
+    bench_returns: List[float] = []
+
+    sorted_equity = sorted(strategy_equity_curve, key=lambda p: p.timestamp)
+    matched_bench_prices: List[float] = []
+    matched_strat_equities: List[float] = []
+
+    for point in sorted_equity:
+        if point.timestamp in bench_price_by_time:
+            matched_strat_equities.append(float(point.total_equity))
+            matched_bench_prices.append(bench_price_by_time[point.timestamp])
+
+    if len(matched_bench_prices) < 2:
+        return None
+
+    for i in range(1, len(matched_strat_equities)):
+        s_prev = matched_strat_equities[i - 1]
+        s_curr = matched_strat_equities[i]
+        b_prev = matched_bench_prices[i - 1]
+        b_curr = matched_bench_prices[i]
+
+        if s_prev > 0 and b_prev > 0:
+            strat_returns.append((s_curr - s_prev) / s_prev)
+            bench_returns.append((b_curr - b_prev) / b_prev)
+
+    if len(strat_returns) < 2:
+        return None
+
+    # Total returns over matched window
+    bench_start = matched_bench_prices[0]
+    bench_end = matched_bench_prices[-1]
+    bench_return_pct = ((bench_end - bench_start) / bench_start) * 100.0
+
+    strat_start = matched_strat_equities[0]
+    strat_end = matched_strat_equities[-1]
+    strat_return_pct = ((strat_end - strat_start) / strat_start) * 100.0
+    relative_return_pct = strat_return_pct - bench_return_pct
+
+    n = len(strat_returns)
+    mean_s = sum(strat_returns) / n
+    mean_b = sum(bench_returns) / n
+
+    cov_sb = sum((strat_returns[i] - mean_s) * (bench_returns[i] - mean_b) for i in range(n)) / (n - 1)
+    var_b = sum((bench_returns[i] - mean_b) ** 2 for i in range(n)) / (n - 1)
+
+    beta = (cov_sb / var_b) if var_b > 1e-12 else 1.0
+
+    # Annualized Alpha (Jensen's alpha assuming risk_free = 0)
+    ann_strat_return = mean_s * annualization_factor
+    ann_bench_return = mean_b * annualization_factor
+    alpha_annualized = ann_strat_return - (beta * ann_bench_return)
+
+    # Tracking Error & Information Ratio
+    excess_returns = [strat_returns[i] - bench_returns[i] for i in range(n)]
+    mean_excess = sum(excess_returns) / n
+    var_excess = sum((e - mean_excess) ** 2 for e in excess_returns) / (n - 1)
+    std_excess = math.sqrt(var_excess) if var_excess > 0 else 0.0
+
+    tracking_error_pct = std_excess * math.sqrt(annualization_factor) * 100.0
+    information_ratio: Optional[Decimal] = None
+    if std_excess > 1e-9:
+        ir = (mean_excess * math.sqrt(annualization_factor)) / std_excess
+        information_ratio = round(Decimal(str(ir)), 4)
+
+    return BenchmarkMetrics(
+        benchmark_symbol=benchmark_symbol,
+        benchmark_return_pct=round(Decimal(str(bench_return_pct)), 2),
+        relative_return_pct=round(Decimal(str(relative_return_pct)), 2),
+        beta=round(Decimal(str(beta)), 4),
+        alpha_annualized=round(Decimal(str(alpha_annualized * 100.0)), 2),
+        tracking_error_pct=round(Decimal(str(tracking_error_pct)), 2),
+        information_ratio=information_ratio,
     )
