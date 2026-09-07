@@ -1,0 +1,79 @@
+services:
+  # ----------------------------------------------------------------------------
+  # PostgreSQL 16 Relational Store
+  # ----------------------------------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    container_name: obsedian_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-obsedian}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-obsedian_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-obsedian_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-obsedian} -d ${POSTGRES_DB:-obsedian_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - obsedian_network
+
+  # ----------------------------------------------------------------------------
+  # FastAPI Backend Engine
+  # ----------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: obsedian_backend
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./backend:/app
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=True
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-obsedian}:${POSTGRES_PASSWORD:-obsedian_secret}@db:5432/${POSTGRES_DB:-obsedian_db}
+      - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - obsedian_network
+
+  # ----------------------------------------------------------------------------
+  # Next.js Frontend Cockpit
+  # ----------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: obsedian_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+      - NODE_ENV=development
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    networks:
+      - obsedian_network
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  obsedian_network:
+    driver: bridge
