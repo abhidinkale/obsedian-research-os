@@ -1,5 +1,5 @@
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.models.portfolio import PaperPortfolio, PaperPosition
+from app.models.portfolio import PaperPortfolio, PaperPosition, PaperTrade
 from app.models.thesis import InvestmentThesis, ThesisArgument, ThesisEvidenceLink
 from app.models.ledger import DecisionLedgerEntry
 from app.models.market_data import MarketInstrument, MarketBar, MarketQuoteLatest
@@ -13,6 +13,7 @@ __all__ = [
     "UUIDPrimaryKeyMixin",
     "PaperPortfolio",
     "PaperPosition",
+    "PaperTrade",
     "InvestmentThesis",
     "ThesisArgument",
     "ThesisEvidenceLink",

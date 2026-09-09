@@ -1,10 +1,7 @@
 """
 8. Risk Engine
-Enforces pre-trade and post-trade safety: max drawdown limits, VAR thresholds, and position concentration.
+Enforces pre-trade and post-trade safety: max drawdown limits, concentration caps, and exposure sizing.
 """
-from typing import Protocol, Tuple, Optional
-from decimal import Decimal
-from app.schemas.portfolio import OrderCreate
+from app.engines.risk.engine import RiskEngine
 
-class RiskEngineProtocol(Protocol):
-    async def check_order(self, order: OrderCreate) -> Tuple[bool, Optional[str]]: ...
+__all__ = ["RiskEngine"]

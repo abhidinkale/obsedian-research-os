@@ -30,10 +30,10 @@ class InvestmentThesis(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     invalidated_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     arguments: Mapped[List[ThesisArgument]] = relationship(
-        "ThesisArgument", back_populates="thesis", cascade="all, delete-orphan"
+        "ThesisArgument", back_populates="thesis", cascade="all, delete-orphan", lazy="selectin", order_by="ThesisArgument.created_at"
     )
     evidence_links: Mapped[List[ThesisEvidenceLink]] = relationship(
-        "ThesisEvidenceLink", back_populates="thesis", cascade="all, delete-orphan"
+        "ThesisEvidenceLink", back_populates="thesis", cascade="all, delete-orphan", lazy="selectin", order_by="ThesisEvidenceLink.created_at"
     )
 
 
@@ -81,7 +81,7 @@ class ThesisEvidenceLink(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     thesis: Mapped[InvestmentThesis] = relationship("InvestmentThesis", back_populates="evidence_links")
-    evidence: Mapped[ResearchEvidenceModel] = relationship("ResearchEvidenceModel")
+    evidence: Mapped[ResearchEvidenceModel] = relationship("ResearchEvidenceModel", lazy="selectin")
 
     __table_args__ = (
         Index("ix_thesis_evidence_lookup", "thesis_id", "evidence_id", unique=True),

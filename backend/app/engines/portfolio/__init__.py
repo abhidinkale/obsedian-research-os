@@ -1,8 +1,25 @@
 """
-7. Portfolio Manager
-Synthesizes Bull/Bear debates and quant/fundamental signals to compute target asset allocations.
+7. Portfolio & Execution Engine
+Synthesizes candidate theses into risk-budgeted target portfolios and executes paper trades.
 """
-from typing import Protocol, Dict, Any
+from app.engines.portfolio.construction import (
+    PortfolioConstructionEngine,
+    portfolio_construction_engine,
+)
+from app.engines.portfolio.execution import (
+    PaperTradingExecutionEngine,
+    paper_trading_execution_engine,
+)
+from app.engines.portfolio.service import (
+    PortfolioService,
+    portfolio_service,
+)
 
-class PortfolioManagerProtocol(Protocol):
-    async def evaluate_allocation(self, portfolio_id: str) -> Dict[str, Any]: ...
+__all__ = [
+    "PortfolioConstructionEngine",
+    "portfolio_construction_engine",
+    "PaperTradingExecutionEngine",
+    "paper_trading_execution_engine",
+    "PortfolioService",
+    "portfolio_service",
+]
