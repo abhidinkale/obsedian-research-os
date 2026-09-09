@@ -1,9 +1,6 @@
-"""
-10. Investment Memory & Thesis Engine
-Maintains living investment theses, validation checklists, and falsification triggers.
-"""
-from typing import Protocol, Dict, Any
-from app.schemas.thesis import InvestmentThesisRead
+from app.engines.thesis.service import InvestmentThesisService, thesis_service
 
-class ThesisEngineProtocol(Protocol):
-    async def record_thesis(self, thesis_data: Dict[str, Any]) -> InvestmentThesisRead: ...
+__all__ = [
+    "InvestmentThesisService",
+    "thesis_service",
+]
