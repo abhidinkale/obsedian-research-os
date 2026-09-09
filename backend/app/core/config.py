@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     ALPACA_API_KEY_ID: str = ""
     ALPACA_SECRET_KEY: str = ""
 
+    # LLM Settings
+    LLM_PROVIDER: str = "MOCK"  # Options: MOCK, OPENAI, GEMINI
+    LLM_MODEL: str = "mock-analyst-v1"
+    OPENAI_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
+
     # Model config for reading .env
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),

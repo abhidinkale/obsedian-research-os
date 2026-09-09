@@ -5,6 +5,7 @@ from app.models.ledger import DecisionLedgerEntry
 from app.models.market_data import MarketInstrument, MarketBar, MarketQuoteLatest
 from app.models.backtest import BacktestRecord, BacktestTradeRecord
 from app.models.evidence import ResearchEvidenceModel
+from app.models.debate import InvestmentDebate
 
 __all__ = [
     "Base",
@@ -22,4 +23,5 @@ __all__ = [
     "BacktestRecord",
     "BacktestTradeRecord",
     "ResearchEvidenceModel",
+    "InvestmentDebate",
 ]
