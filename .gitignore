@@ -19,10 +19,11 @@ develop-eggs/
 dist/
 downloads/
 eggs/
-.eggs/
-lib/
-lib64/
-parts/
+# Python virtualenv libraries
+/lib/
+/lib64/
+!frontend/src/lib/
+
 sdist/
 var/
 wheels/
