@@ -327,7 +327,7 @@ export async function startDebate(thesisId: string, modelProvider: string = "MOC
 
 export async function fetchPortfolios(): Promise<PaperPortfolio[]> {
   try {
-    return await apiFetch<PaperPortfolio[]>("/portfolio/portfolios");
+    return await apiFetch<PaperPortfolio[]>("/portfolios");
   } catch {
     return [
       {
@@ -363,7 +363,7 @@ export async function fetchPortfolios(): Promise<PaperPortfolio[]> {
 
 export async function fetchPortfolioTrades(portfolioId: string): Promise<PaperTrade[]> {
   try {
-    return await apiFetch<PaperTrade[]>(`/portfolio/portfolios/${portfolioId}/trades`);
+    return await apiFetch<PaperTrade[]>(`/portfolios/${portfolioId}/trades`);
   } catch {
     return [
       {
