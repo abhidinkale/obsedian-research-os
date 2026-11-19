@@ -250,3 +250,116 @@ export interface ResearchEvidence {
   ingestion_timestamp: string;
   content_hash: string;
 }
+
+// -----------------------------------------------------------------------------
+// Milestone 8: Jane Street HFT Market Making & Basket Arbitrage
+// -----------------------------------------------------------------------------
+
+export interface OrderBookLevel {
+  price: number;
+  quantity: number;
+}
+
+export interface OrderBookDepth {
+  symbol: string;
+  market_type: MarketType;
+  bids: OrderBookLevel[];
+  asks: OrderBookLevel[];
+  timestamp: string;
+}
+
+export interface MarketMakingQuote {
+  symbol: string;
+  bid_price: number;
+  bid_quantity: number;
+  ask_price: number;
+  ask_quantity: number;
+  fair_price: number;
+  mid_price: number;
+  spread_bps: number;
+  inventory_skew_offset: number;
+  current_inventory: number;
+  inventory_limit: number;
+  status: "ACTIVE" | "THROTTLED" | "KILL_SWITCH_ACTIVE" | "HALTED";
+  timestamp: string;
+  diagnostics: Record<string, any>;
+}
+
+export interface BasketComponent {
+  symbol: string;
+  weight: number;
+  current_price: number;
+}
+
+export interface BasketArbitrageOpportunity {
+  basket_symbol: string;
+  components: BasketComponent[];
+  basket_market_price: number;
+  synthetic_nav: number;
+  mispricing_bps: number;
+  net_profit_bps: number;
+  action: "BUY_BASKET_SELL_COMPONENTS" | "SELL_BASKET_BUY_COMPONENTS" | "NO_ARBITRAGE";
+  recommended_basket_quantity: number;
+  confidence: number;
+  timestamp: string;
+  explanation: string;
+}
+
+export interface ADRArbitrageOpportunity {
+  local_symbol: string;
+  adr_symbol: string;
+  local_price: number;
+  adr_price: number;
+  conversion_ratio: number;
+  implied_local_price_from_adr: number;
+  mispricing_bps: number;
+  net_profit_bps: number;
+  action: "BUY_ADR_SELL_LOCAL" | "SELL_ADR_BUY_LOCAL" | "NO_ARBITRAGE";
+  confidence: number;
+  explanation: string;
+  timestamp: string;
+}
+
+export interface GuardianRiskAssessment {
+  symbol: string;
+  status: "ACTIVE" | "THROTTLED" | "KILL_SWITCH_ACTIVE" | "HALTED";
+  action: "PROCEED" | "WIDEN_SPREADS" | "CANCEL_ALL_QUOTES";
+  adverse_selection_bps: number;
+  market_volatility_pct: number;
+  inventory_utilization_pct: number;
+  consecutive_one_sided_fills: number;
+  kill_switch_triggered: boolean;
+  reasons: string[];
+  timestamp: string;
+}
+
+export interface SimulationTickResult {
+  tick: number;
+  mid_price: number;
+  fair_price: number;
+  quoted_bid: number;
+  quoted_ask: number;
+  inventory: number;
+  cash: number;
+  portfolio_value: number;
+  trades_executed: number;
+  quoting_status: string;
+}
+
+export interface SimulationSummary {
+  symbol: string;
+  total_ticks: number;
+  total_trades: number;
+  buy_fills: number;
+  sell_fills: number;
+  initial_capital: number;
+  final_portfolio_value: number;
+  net_pnl: number;
+  return_pct: number;
+  sharpe_ratio: number;
+  max_drawdown_pct: number;
+  final_inventory: number;
+  max_inventory_reached: number;
+  kill_switch_triggers: number;
+  ticks: SimulationTickResult[];
+}

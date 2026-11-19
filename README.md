@@ -158,3 +158,21 @@ Test suite covers:
 - Configuration and environment settings validation
 - API health check and database connectivity verification
 - Market adapter contract compliance (Indian Equities, US Equities, Crypto)
+- High-Frequency Market Making, Avellaneda-Stoikov Inventory Skewing & Jane Street Basket Arbitrage (Milestone 8)
+
+---
+
+## 6. High-Frequency Market Making & Basket Arbitrage (Milestone 8)
+
+Inspired by Jane Street's Electronic Trading Challenge (ETC) and autonomous multi-agent quantitative workflows, OBSEDIAN includes a dedicated HFT and arbitrage module:
+
+- **Avellaneda-Stoikov Quoting**: Computes reservation prices $r(s, q) = s - q \cdot \gamma \cdot \sigma^2$ with inventory skewing to prevent toxic position accumulation.
+- **Jane Street Basket / ETF Arbitrage**: Evaluates synthetic NAVs against market prices, accounts for taker fees and slippage, and executes multi-leg arbitrage.
+- **24/7 Agentic Guardian**: Monitors adverse selection rates and directional order flow cascades to trigger dynamic circuit breakers.
+- **ETC Matching Sandbox**: Complete simulated exchange environment for backtesting and benchmarking HFT algorithms.
+
+To run the interactive demonstration:
+```bash
+cd backend
+python3 scripts/run_m8_jane_street_hft_demo.py
+```

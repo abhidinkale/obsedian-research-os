@@ -13,6 +13,7 @@ import {
   Sliders,
   Shield,
   Activity,
+  Zap,
 } from "lucide-react";
 
 import { TopExecutiveRibbon } from "@/components/TopExecutiveRibbon";
@@ -21,6 +22,7 @@ import { DebateArenaView } from "@/components/DebateArenaView";
 import { ThesesWatchdogView } from "@/components/ThesesWatchdogView";
 import { PortfolioRiskView } from "@/components/PortfolioRiskView";
 import { QuantEvidenceView } from "@/components/QuantEvidenceView";
+import { MarketMakingCockpitView } from "@/components/MarketMakingCockpitView";
 
 import {
   fetchSurveillanceStatus,
@@ -46,7 +48,7 @@ import {
   ResearchEvidence,
 } from "@/types";
 
-type WorkspaceTab = "SURVEILLANCE" | "DEBATE" | "THESES" | "PORTFOLIO" | "QUANT";
+type WorkspaceTab = "SURVEILLANCE" | "DEBATE" | "THESES" | "PORTFOLIO" | "QUANT" | "HFT";
 
 export default function TerminalPage() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("SURVEILLANCE");
@@ -235,6 +237,22 @@ export default function TerminalPage() {
                 {evidence.length}
               </span>
             </button>
+
+            {/* Tab 6: Jane Street HFT & Market Making */}
+            <button
+              onClick={() => setActiveTab("HFT")}
+              className={`flex items-center space-x-2 px-3 py-2 rounded text-xs font-mono font-bold transition-all whitespace-nowrap ${
+                activeTab === "HFT"
+                  ? "bg-cyan-950/80 text-cyan-300 border border-cyan-700/80 shadow-sm shadow-cyan-950/40"
+                  : "text-obsidian-textMuted hover:text-slate-200 hover:bg-slate-800/40"
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Jane Street HFT & Arbitrage</span>
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-cyan-900/60 text-cyan-300 border border-cyan-700">
+                M8
+              </span>
+            </button>
           </nav>
         </div>
       </div>
@@ -285,6 +303,8 @@ export default function TerminalPage() {
                 onRefresh={refreshAll}
               />
             )}
+
+            {activeTab === "HFT" && <MarketMakingCockpitView />}
           </>
         )}
       </main>
